@@ -9,7 +9,7 @@ from fit_builder import build_fit, sha256
 
 PLAN = {"kind": "distance", "reps": 2, "target": 1000, "rest": 180}
 RESULT_KEYS = {"status", "engineVersion", "title", "startedAt", "date", "plan",
-               "durationS", "samples", "reps", "notes", "baseNotes"}
+               "durationS", "samples", "reps", "notes", "baseNotes", "repCheck"}
 
 
 def has_message_key(obj):

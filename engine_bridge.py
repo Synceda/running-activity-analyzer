@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from clean_lite import clean, load_records, mmss
 from detect import (HALF, MIN_CONTRAST, build_segments, check_rep_count,
-                    detect_reps, no_clear_intervals)
+                    detect_reps, no_clear_intervals, rep_check)
 from engine_version import ENGINE_VERSION
 from fit_input import FitInputError
 from segments import (describe, distance_readings, read_watch_summary,
@@ -99,7 +99,7 @@ def _rep_values_ok(rep):
     return True
 
 
-def _ok_result(rows, plan, c, contract_reps, notes):
+def _ok_result(rows, plan, c, contract_reps, notes, rep_check):
     samples = build_samples(c)
     started = started_at_utc(rows)
     return {
@@ -114,6 +114,7 @@ def _ok_result(rows, plan, c, contract_reps, notes):
         "reps": contract_reps,
         "notes": notes,
         "baseNotes": list(notes),
+        "repCheck": rep_check,
     }
 
 
@@ -192,7 +193,8 @@ def _analyze_time(fit_path, rows, plan, args):
                  "seconds. End HR (last 20 s) is the better effort marker.")
     base_notes = list(notes)
 
-    return _ok_result(rows, plan, c, contract, notes)
+    return _ok_result(rows, plan, c, contract, notes,
+                      rep_check=rep_check(c, reps, work, rest, fast, slow))
 
 
 def _analyze_distance(fit_path, rows, plan, args):
@@ -235,4 +237,7 @@ def _analyze_distance(fit_path, rows, plan, args):
 
     notes = build_notes(segs, watch_total, reps_planned, rep_no, target_m,
                         planned_rest, from_pauses=True)
-    return _ok_result(rows, plan, c, contract, notes)
+    found = len(contract)
+    rep_check = ("more" if found > reps_planned
+                 else "fewer" if found < reps_planned else None)
+    return _ok_result(rows, plan, c, contract, notes, rep_check=rep_check)

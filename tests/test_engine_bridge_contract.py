@@ -18,7 +18,7 @@ PLAN_T = {"kind": "time", "reps": 15, "target": 60, "rest": 60}
 PLAN_D = {"kind": "distance", "reps": 2, "target": 1000, "rest": 180}
 
 OK_KEYS = {"status", "engineVersion", "title", "startedAt", "date", "plan",
-           "durationS", "samples", "reps", "notes", "baseNotes"}
+           "durationS", "samples", "reps", "notes", "baseNotes", "repCheck"}
 REP_KEYS = {"n", "startS", "endS", "timeS", "distM", "distEst", "paceSKm",
             "avgHr", "endHr", "maxHr", "restBeforeS", "uncertain",
             "uncertain0", "edited", "evidence"}

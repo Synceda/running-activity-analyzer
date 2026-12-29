@@ -9,7 +9,7 @@ from fit_builder import build_fit, sha256, square_wave
 
 PLAN = {"kind": "time", "reps": 15, "target": 60, "rest": 60}
 RESULT_KEYS = {"status", "engineVersion", "title", "startedAt", "date", "plan",
-               "durationS", "samples", "reps", "notes", "baseNotes"}
+               "durationS", "samples", "reps", "notes", "baseNotes", "repCheck"}
 
 
 def standard_fit(tmp_path, name="workout.fit", **kw):

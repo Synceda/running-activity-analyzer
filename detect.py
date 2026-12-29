@@ -214,10 +214,9 @@ def no_clear_intervals(reps):
     return sum(c < NO_INTERVALS_CONTRAST for c in contrasts) > len(contrasts) / 2
 
 
-def check_rep_count(c, reps, work, rest, fast, slow):
-    """Warn when the speed signal suggests more or fewer reps than the plan."""
-    if not reps:
-        return []
+def _rep_count_findings(c, reps, work, rest, fast, slow):
+    """(extra, missing): fast stretches after the last rep, and planned reps
+    whose stretch never gets fast. Shared by check_rep_count and rep_check."""
     v = speed_grid(c)
     length = len(v)
     p, _ = prefix_sums(v)
@@ -231,7 +230,6 @@ def check_rep_count(c, reps, work, rest, fast, slow):
             return 0.0
         return (p[b] - p[a]) / (b - a)
 
-    notes = []
     end, extra = reps[-1]["end"], 0
     while int(round(end)) + rest + work <= length:
         if (window_mean(end, end + rest) < thr
@@ -240,17 +238,37 @@ def check_rep_count(c, reps, work, rest, fast, slow):
             end += rest + work
         else:
             break
+    missing = [f"Rep {k + 1}" for k, r in enumerate(reps)
+               if window_mean(r["start"], r["end"]) <= thr]
+    return extra, missing
+
+
+def rep_check(c, reps, work, rest, fast, slow):
+    """'more', 'fewer' or None, matching what check_rep_count would note."""
+    if not reps:
+        return None
+    extra, missing = _rep_count_findings(c, reps, work, rest, fast, slow)
+    if extra:
+        return "more"
+    if missing:
+        return "fewer"
+    return None
+
+
+def check_rep_count(c, reps, work, rest, fast, slow):
+    """Warn when the speed signal suggests more or fewer reps than the plan."""
+    if not reps:
+        return []
+    extra, missing = _rep_count_findings(c, reps, work, rest, fast, slow)
+    notes = []
     if extra:
         word = "stretch" if extra == 1 else "stretches"
         notes.append(f"The speed pattern continues after Rep {len(reps)}: {extra} more fast "
                      f"{word} follow with a rest before each, so the file may hold more reps "
                      f"than the plan's {len(reps)}.")
-    else:
-        missing = [f"Rep {k + 1}" for k, r in enumerate(reps)
-                   if window_mean(r["start"], r["end"]) <= thr]
-        if missing:
-            notes.append(f"{len(missing)} of the plan's {len(reps)} reps show no fast stretch "
-                         f"({', '.join(missing)}), so the file may hold fewer reps than the plan.")
+    elif missing:
+        notes.append(f"{len(missing)} of the plan's {len(reps)} reps show no fast stretch "
+                     f"({', '.join(missing)}), so the file may hold fewer reps than the plan.")
     return notes
 
 
