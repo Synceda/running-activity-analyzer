@@ -134,7 +134,7 @@ def test_rep_count_note(tmp_path):
     plan = dict(PLAN, reps=12)
     r = engine_bridge.analyze(fit, plan)
     assert r["status"] == "ok"
-    assert any("3 more fast stretches" in n for n in r["notes"])
+    assert "3 more fast stretches follow Rep 12." in r["notes"]
 
 
 def test_weak_boundaries_flag_uncertain(tmp_path):
@@ -164,7 +164,7 @@ def test_no_lap_data_note(tmp_path):
     fit = standard_fit(tmp_path)
     r = engine_bridge.analyze(fit, dict(PLAN))
     assert r["status"] == "ok"
-    assert any(n.startswith("This file has no lap data") for n in r["notes"])
+    assert "Distances come from GPS, because the file has no lap data." in r["notes"]
 
 
 def test_lap_data_marks_distances_est(tmp_path):
@@ -172,7 +172,7 @@ def test_lap_data_marks_distances_est(tmp_path):
                     laps=[(1800, 5000)])
     r = engine_bridge.analyze(fit, dict(PLAN))
     assert r["status"] == "ok"
-    assert r["notes"][0].startswith("Distances marked est.")
+    assert "Distances marked est. are estimates." in r["notes"]
     assert all(rep["distEst"] for rep in r["reps"])
 
 

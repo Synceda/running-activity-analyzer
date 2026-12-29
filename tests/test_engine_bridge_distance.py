@@ -104,7 +104,7 @@ def test_no_lap_data(tmp_path):
     r = analyze(fit)
     assert r["status"] == "ok"
     assert all(rep["distEst"] is False for rep in r["reps"])
-    assert any(n.startswith("This file has no lap data") for n in r["notes"])
+    assert "Distances come from GPS, because the file has no lap data." in r["notes"]
 
 
 def test_distance_disagreement_without_laps(tmp_path):
@@ -116,7 +116,7 @@ def test_distance_disagreement_without_laps(tmp_path):
     assert reps[0]["distEst"] is True
     assert reps[1]["distEst"] is False
     assert all(rep["uncertain"] is False for rep in reps)
-    assert any("its distance readings disagree" in n for n in r["notes"])
+    assert any(n.startswith("Rep 1: distance is uncertain.") for n in r["notes"])
 
 
 def test_distance_disagreement_with_laps(tmp_path):
@@ -124,15 +124,16 @@ def test_distance_disagreement_with_laps(tmp_path):
                     pauses=[(100, 180)], laps=[(100, 300), (100, 420)])
     r = analyze(fit)
     assert r["status"] == "ok"
-    assert any("Rep 2: its distance readings disagree" in n for n in r["notes"])
-    assert not any("Rep 1: its distance readings disagree" in n for n in r["notes"])
+    assert any(n.startswith("Rep 2: distance is uncertain.") for n in r["notes"])
+    assert not any(n.startswith("Rep 1: distance is uncertain.") for n in r["notes"])
 
 
 def test_rep_count_differs_from_plan(paused_fit):
     r = analyze(paused_fit, dict(PLAN, reps=6))
     assert r["status"] == "ok"
     assert len(r["reps"]) == 2
-    assert any("The plan has 6 reps but 2 stretches" in n for n in r["notes"])
+    assert ("The plan has 6 reps. The file has 2 stretches of 30 s or more."
+            in r["notes"])
 
 
 def test_short_stretch_ignored(tmp_path):
