@@ -49,7 +49,7 @@ def app(frontend):
 
 
 def call(app, method="GET", target="/", host=LOCAL_HOST, headers=None,
-         body=b""):
+         body=b"", extra_environ=None):
     """Invoke the WSGI app directly, like waitress would."""
     path, _, query = target.partition("?")
     environ = {
@@ -75,6 +75,8 @@ def call(app, method="GET", target="/", host=LOCAL_HOST, headers=None,
             environ[name] = value
         else:
             environ["HTTP_" + name] = value
+    for key, value in (extra_environ or {}).items():
+        environ[key] = value
     captured = {}
 
     def start_response(status, headers, exc_info=None):
@@ -501,9 +503,14 @@ def live(frontend):
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     yield port, host
-    server.close()
     server.task_dispatcher.shutdown()
+    # Empty the socket map so the asyncore loop exits before any socket is
+    # closed; closing a socket the loop is selecting on raises WinError 10038.
+    dispatchers = list(server._map.values())
+    server._map.clear()
     thread.join(timeout=10)
+    for dispatcher in dispatchers:
+        dispatcher.close()
 
 
 def live_request(port, method, path, host, body=None, headers=None):
@@ -629,3 +636,152 @@ def test_live_head(live, capsys):
     assert status == 200
     assert body == b""
     _no_warnings(capsys)
+
+
+# --- rate limit (Phase 8A) -----------------------------------------------------
+
+RATE_ADDR = "203.0.113.10"
+
+
+def _engine_spy(monkeypatch):
+    calls = []
+    monkeypatch.setattr(engine_bridge, "analyze",
+                        lambda path, plan: calls.append(path) or {})
+    return calls
+
+
+def _analyze_at(app, addr, headers=None):
+    environ = {"REMOTE_ADDR": addr} if addr is not None else None
+    hdrs = {"X-Synceda-Plan": "{}"}
+    hdrs.update(headers or {})
+    return analyze_call(app, b"x", "{}", headers=hdrs,
+                        extra_environ=environ)
+
+
+def test_rate_limit_21st_refused(app, monkeypatch):
+    calls = _engine_spy(monkeypatch)
+    for _ in range(public_server.RATE_LIMIT):
+        status, _, _ = _analyze_at(app, RATE_ADDR)
+        assert status == 200
+    status, _, body = _analyze_at(app, RATE_ADDR)
+    assert status == 429
+    assert json.loads(body) == {"error": "too_many"}
+    assert len(calls) == public_server.RATE_LIMIT
+
+
+def test_rate_limit_window_expires(app, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(public_server, "_now", lambda: now[0])
+    calls = _engine_spy(monkeypatch)
+    for _ in range(public_server.RATE_LIMIT):
+        assert _analyze_at(app, RATE_ADDR)[0] == 200
+    assert _analyze_at(app, RATE_ADDR)[0] == 429
+    now[0] += public_server.RATE_WINDOW_SECONDS + 1
+    assert _analyze_at(app, RATE_ADDR)[0] == 200
+    assert len(calls) == public_server.RATE_LIMIT + 1
+
+
+def test_rate_limit_addresses_counted_separately(app, monkeypatch):
+    _engine_spy(monkeypatch)
+    for _ in range(public_server.RATE_LIMIT):
+        assert _analyze_at(app, "10.0.0.1")[0] == 200
+    assert _analyze_at(app, "10.0.0.1")[0] == 429
+    assert _analyze_at(app, "10.0.0.2")[0] == 200
+
+
+def test_rate_limit_rejected_requests_not_counted(app, monkeypatch):
+    calls = _engine_spy(monkeypatch)
+    for _ in range(public_server.RATE_LIMIT + 5):
+        call(app, "POST", "/api/analyze", body=b"x",
+             headers={"Content-Length": "1"},
+             extra_environ={"REMOTE_ADDR": RATE_ADDR})
+        _analyze_at(app, RATE_ADDR,
+                    headers={"Content-Length": str(MAX_UPLOAD_BYTES + 1)})
+    for _ in range(public_server.RATE_LIMIT):
+        assert _analyze_at(app, RATE_ADDR)[0] == 200
+    assert _analyze_at(app, RATE_ADDR)[0] == 429
+    assert len(calls) == public_server.RATE_LIMIT
+
+
+def test_rate_limit_xff_ignored_without_render(app, monkeypatch):
+    monkeypatch.delenv("RENDER_EXTERNAL_HOSTNAME", raising=False)
+    _engine_spy(monkeypatch)
+    for i in range(public_server.RATE_LIMIT):
+        status, _, _ = _analyze_at(
+            app, RATE_ADDR,
+            headers={"X-Forwarded-For": "198.51.100.%d" % i,
+                     "True-Client-IP": "198.51.100.%d" % i})
+        assert status == 200
+    status, _, _ = _analyze_at(
+        app, RATE_ADDR,
+        headers={"X-Forwarded-For": "203.0.113.99",
+                 "True-Client-IP": "203.0.113.99"})
+    assert status == 429
+
+
+def test_rate_limit_cf_ip_used_on_render(app, monkeypatch):
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", "app.onrender.com")
+    _engine_spy(monkeypatch)
+    for i in range(public_server.RATE_LIMIT):
+        status, _, _ = _analyze_at(
+            app, "10.0.0.%d" % i,
+            headers={"CF-Connecting-IP": "192.0.2.7",
+                     "X-Forwarded-For": "198.51.100.%d" % i})
+        assert status == 200
+    status, _, _ = _analyze_at(
+        app, "10.9.9.9",
+        headers={"CF-Connecting-IP": "192.0.2.7",
+                 "X-Forwarded-For": "203.0.113.99"})
+    assert status == 429
+    status, _, _ = _analyze_at(
+        app, "10.9.9.9",
+        headers={"CF-Connecting-IP": "not-an-ip"})
+    assert status == 200
+
+
+def test_rate_limit_address_not_logged(app, monkeypatch, capsys):
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", "app.onrender.com")
+    _engine_spy(monkeypatch)
+    _analyze_at(app, "203.0.113.55",
+                headers={"CF-Connecting-IP": "192.0.2.55"})
+    out = capsys.readouterr().out
+    assert "203.0.113.55" not in out
+    assert "192.0.2.55" not in out
+
+
+def test_live_rate_limit_429(live, monkeypatch):
+    port, host = live
+    monkeypatch.setattr(engine_bridge, "analyze", lambda path, plan: {})
+    for _ in range(public_server.RATE_LIMIT):
+        status, _ = live_request(port, "POST", "/api/analyze", host,
+                                 body=b"x",
+                                 headers={"X-Synceda-Plan": "{}"})
+        assert status == 200
+    status, body = live_request(port, "POST", "/api/analyze", host,
+                                body=b"x",
+                                headers={"X-Synceda-Plan": "{}"})
+    assert status == 429
+    assert json.loads(body) == {"error": "too_many"}
+
+
+def test_live_just_over_5mb_413(live, capsys):
+    port, host = live
+    status, body = live_request_host(
+        port, "POST", "/api/analyze", host,
+        body=b"y" * (MAX_UPLOAD_BYTES + 1),
+        headers={"X-Synceda-Plan": "{}"})
+    assert status == 413
+    assert json.loads(body) == {"error": "too_large"}
+    _no_warnings(capsys)
+
+
+def test_rate_limit_sweep_removes_expired_addresses(app, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(public_server, "_now", lambda: now[0])
+    _engine_spy(monkeypatch)
+    assert _analyze_at(app, "10.0.0.1")[0] == 200
+    assert "10.0.0.1" in app.rate_hits
+    now[0] += public_server.RATE_WINDOW_SECONDS + 1
+    assert _analyze_at(app, "10.0.0.2")[0] == 200
+    assert "10.0.0.1" not in app.rate_hits
+    assert "10.0.0.2" in app.rate_hits

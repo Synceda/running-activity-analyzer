@@ -10,7 +10,7 @@ import tempfile
 
 import engine_bridge
 
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 _PLAN_KEYS = ("kind", "reps", "target", "rest")
 

@@ -4,11 +4,15 @@ Serves the static frontend and POST /api/analyze through Waitress.
 Standard library, waitress and the existing project modules only.
 """
 import errno
+import ipaddress
 import json
 import os
 import sys
+import threading
+import time
 import traceback
 import urllib.parse
+from collections import deque
 from http import HTTPStatus
 from pathlib import Path
 
@@ -23,6 +27,24 @@ INBUF_OVERFLOW = MAX_UPLOAD_BYTES + 2 * 1024 * 1024
 OUTBUF_OVERFLOW = 10 * 1024 * 1024
 DRAIN_CHUNK = 64 * 1024
 MAX_DRAIN_BYTES = 100 * 1024 * 1024
+RATE_LIMIT = 20
+RATE_WINDOW_SECONDS = 3600.0
+RATE_SWEEP_INTERVAL = 60.0
+
+
+def _now():
+    return time.monotonic()
+
+
+def _client_addr(environ):
+    if os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
+        raw = environ.get("HTTP_CF_CONNECTING_IP")
+        if raw:
+            try:
+                return str(ipaddress.ip_address(raw.strip()))
+            except ValueError:
+                pass
+    return environ.get("REMOTE_ADDR")
 
 CONTENT_TYPES = {
     ".html": "text/html",
@@ -57,6 +79,34 @@ def make_app(frontend_dir, allowed_hosts):
         forbidden_body = ("Open Synceda at http://%s/" % first).encode("ascii")
     else:
         forbidden_body = ("Open Synceda at https://%s/" % first).encode("ascii")
+
+    rate_lock = threading.Lock()
+    rate_hits = {}
+    last_sweep = 0.0
+
+    def allow_analysis(addr):
+        nonlocal last_sweep
+        now = _now()
+        with rate_lock:
+            if now - last_sweep >= RATE_SWEEP_INTERVAL:
+                last_sweep = now
+                for key in list(rate_hits):
+                    stale = rate_hits[key]
+                    if now - stale[-1] > RATE_WINDOW_SECONDS:
+                        del rate_hits[key]
+            hits = rate_hits.get(addr)
+            if hits is not None:
+                while hits and now - hits[0] > RATE_WINDOW_SECONDS:
+                    hits.popleft()
+                if not hits:
+                    del rate_hits[addr]
+                    hits = None
+            if hits is not None and len(hits) >= RATE_LIMIT:
+                return False
+            if hits is None:
+                hits = rate_hits[addr] = deque()
+            hits.append(now)
+            return True
 
     def respond(start_response, code, body=b"", ctype=None,
                 length=None, head=False):
@@ -142,6 +192,8 @@ def make_app(frontend_dir, allowed_hosts):
         body = stream.read(length)
         if len(body) < length:
             return json_error(start_response, 400, "bad_request")
+        if not allow_analysis(_client_addr(environ)):
+            return json_error(start_response, 429, "too_many")
         result = analyze_request.analyze_request(body, plan)
         return respond(start_response, 200, result, "application/json")
 
@@ -192,6 +244,7 @@ def make_app(frontend_dir, allowed_hosts):
         print("%s %s %d" % (method, log_path, status_code), flush=True)
         return result
 
+    app.rate_hits = rate_hits
     return app
 
 
