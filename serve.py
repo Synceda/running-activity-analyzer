@@ -79,6 +79,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if close:
             extra["Connection"] = "close"
             self.close_connection = True
+        self._log(status)
         self.send_response(status)
         if ctype is not None:
             self.send_header("Content-Type", ctype)
@@ -89,7 +90,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if body and not head:
             self.wfile.write(body)
-        self._log(status)
 
     def _json_error(self, status, code, close=False):
         return self._respond(status, json.dumps({"error": code}),
